@@ -1490,15 +1490,10 @@ else:
                 st.rerun()
             return
 
-        # 1. Advance bot after its 3-4s thinking delay OR enforce 60s player clock
-        changed = False
+        # 1. Advance bot after its 3-4s thinking delay OR enforce 60s player clock (single-pass, zero rerun lag)
         if room.game_phase in ['PREFLOP', 'FLOP', 'TURN', 'RIVER']:
-            if room.step_bot_if_ready():
-                changed = True
-            elif room.enforce_turn_timeout():
-                changed = True
-        if changed:
-            st.rerun(scope="fragment")
+            if not room.step_bot_if_ready():
+                room.enforce_turn_timeout()
 
         my_token = st.session_state.session_token
         my_player = next((p for p in room.players if p['token'] == my_token), None)
@@ -1558,9 +1553,13 @@ else:
             if my_player and my_player['id'] == 0:
                 _, btn_mid, _ = st.columns([1.5, 2, 1.5])
                 with btn_mid:
-                    if st.button("🃏 Start Now (Fill Open Human Seats with AI)", type="primary", use_container_width=True):
-                        room.fill_open_seats_with_ai()
-                        st.rerun(scope="fragment")
+                    st.button(
+                        "🃏 Start Now (Fill Open Human Seats with AI)",
+                        type="primary",
+                        use_container_width=True,
+                        key=f"start_ai_{room_id}",
+                        on_click=room.fill_open_seats_with_ai
+                    )
             return
 
         # ----------------------------------------------------------------------
@@ -1688,7 +1687,11 @@ else:
             """
             st.html(full_felt_html)
 
-            # Bottom Action Dock
+            # Bottom Action Dock (Instant on_click callbacks — zero rerun double-render delay)
+            def _cb_raise(rm, pid, sl_key, fallback_amt):
+                amt = int(st.session_state.get(sl_key, fallback_amt))
+                rm.handle_player_action(pid, 'raise', raise_amt=amt)
+
             is_my_turn = (
                 my_player is not None
                 and current_actor is not None
@@ -1699,19 +1702,29 @@ else:
             if room.game_phase == 'SHOWDOWN':
                 _, d_mid, _ = st.columns([1.2, 2.2, 1.2])
                 with d_mid:
-                    if st.button("🃏 DEAL NEXT HAND", type="primary", use_container_width=True):
-                        room.deal_new_hand()
-                        st.rerun(scope="fragment")
+                    st.button(
+                        "🃏 DEAL NEXT HAND",
+                        type="primary",
+                        use_container_width=True,
+                        key=f"next_hand_{room_id}_{room.hand_num}",
+                        on_click=room.deal_new_hand
+                    )
             elif is_my_turn:
                 to_call = min(max(0, room.current_highest_bet - my_player['current_bet']), my_player['chips'])
                 min_r = room.current_highest_bet + room.bb
                 max_r = my_player['chips'] + my_player['current_bet']
+                turn_key_prefix = f"{room_id}_{room.hand_num}_{room.version}_{my_player['id']}"
 
                 b1, b2, b3, b4 = st.columns([1.0, 1.3, 2.4, 1.2])
                 with b1:
-                    if st.button("🔴 FOLD", disabled=my_player['folded'], use_container_width=True):
-                        room.handle_player_action(my_player['id'], 'fold')
-                        st.rerun(scope="fragment")
+                    st.button(
+                        "🔴 FOLD",
+                        disabled=my_player['folded'],
+                        use_container_width=True,
+                        key=f"fold_{turn_key_prefix}",
+                        on_click=room.handle_player_action,
+                        args=(my_player['id'], 'fold')
+                    )
                 with b2:
                     if to_call == 0:
                         call_lbl = "🟢 CHECK"
@@ -1719,13 +1732,18 @@ else:
                         call_lbl = f"🔥 CALL ALL-IN (${to_call})"
                     else:
                         call_lbl = f"🟢 CALL (${to_call})"
-                    if st.button(call_lbl, disabled=my_player['folded'], use_container_width=True):
-                        room.handle_player_action(my_player['id'], 'check_call')
-                        st.rerun(scope="fragment")
+                    st.button(
+                        call_lbl,
+                        disabled=my_player['folded'],
+                        use_container_width=True,
+                        key=f"call_{turn_key_prefix}",
+                        on_click=room.handle_player_action,
+                        args=(my_player['id'], 'check_call')
+                    )
                 with b3:
                     if max_r >= min_r and my_player['chips'] > to_call:
                         step_sz = max(5, min(10, max_r - min_r)) if max_r > min_r else 1
-                        slider_key = f"r_sl_{room_id}_{room.hand_num}_{room.current_highest_bet}"
+                        slider_key = f"r_sl_{room_id}_{room.hand_num}_{room.current_highest_bet}_{my_player['id']}"
                         if max_r > min_r:
                             raise_val = st.slider(
                                 "Raise Total ($)",
@@ -1738,17 +1756,26 @@ else:
                             )
                         else:
                             raise_val = int(min_r)
-                        if st.button(f"🟡 RAISE TO ${raise_val}", type="primary", use_container_width=True):
-                            room.handle_player_action(my_player['id'], 'raise', raise_amt=raise_val)
-                            st.rerun(scope="fragment")
+                        st.button(
+                            f"🟡 RAISE TO ${raise_val}",
+                            type="primary",
+                            use_container_width=True,
+                            key=f"raise_{turn_key_prefix}",
+                            on_click=_cb_raise,
+                            args=(room, my_player['id'], slider_key, int(min_r))
+                        )
                     else:
                         st.button("🟡 RAISE (N/A)", disabled=True, use_container_width=True)
                 with b4:
                     if my_player['chips'] > 0:
                         all_in_total = my_player['chips'] + my_player['current_bet']
-                        if st.button(f"🔥 ALL-IN (${all_in_total})", use_container_width=True):
-                            room.handle_player_action(my_player['id'], 'all_in')
-                            st.rerun(scope="fragment")
+                        st.button(
+                            f"🔥 ALL-IN (${all_in_total})",
+                            use_container_width=True,
+                            key=f"allin_{turn_key_prefix}",
+                            on_click=room.handle_player_action,
+                            args=(my_player['id'], 'all_in')
+                        )
                     else:
                         st.button("🔥 ALL-IN", disabled=True, use_container_width=True)
             else:
@@ -1757,7 +1784,7 @@ else:
                 st.info(f"{status_prefix}: **{actor_name}** — 60s Clock: **{remaining}s** remaining")
 
         # ----------------------------------------------------------------------
-        # RIGHT PANEL: CHIP LEADERBOARD & LIVE ACTION LOG (No Win Probability Table)
+        # RIGHT PANEL: CHIP LEADERBOARD & LIVE ACTION LOG (Single-DOM HTML for 0ms lag)
         # ----------------------------------------------------------------------
         with col_side:
             medals = {0: '🥇', 1: '🥈', 2: '🥉'}
@@ -1793,10 +1820,17 @@ else:
             </div>
             """)
 
-            st.html('<div class="side-panel-card" style="margin-bottom:4px;"><div class="side-panel-title" style="margin-bottom:0;border-bottom:none;padding-bottom:0;">📜 Hand Action Feed</div></div>')
-            log_box = st.container(height=270)
-            with log_box:
-                for item in reversed(room.action_log[-25:]):
-                    st.markdown(f"<div style='font-size:12px; padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.06);'>{item}</div>", unsafe_allow_html=True)
+            feed_items = "".join([
+                f"<div style='font-size:12px; padding:4px 2px; border-bottom:1px solid rgba(255,255,255,0.07); color:#e2e8f0;'>{item}</div>"
+                for item in reversed(room.action_log[-25:])
+            ])
+            st.html(f"""
+            <div class="side-panel-card">
+                <div class="side-panel-title">📜 Hand Action Feed</div>
+                <div style="max-height:270px; overflow-y:auto; padding-right:4px;">
+                    {feed_items}
+                </div>
+            </div>
+            """)
 
     render_live_table(st.session_state.active_room_id)
