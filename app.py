@@ -57,6 +57,18 @@ footer {
     display: none !important;
 }
 
+/* Eliminate Streamlit 1s fragment rerun dimming / fade flicker */
+[data-stale="true"],
+[data-testid="stElementContainer"],
+[data-testid="stElementContainer"][data-stale="true"],
+[data-testid="stVerticalBlock"],
+[data-testid="stHorizontalBlock"],
+.element-container,
+.stElementContainer {
+    opacity: 1 !important;
+    transition: none !important;
+}
+
 /* Compact Top Bar */
 .top-header-strip {
     display: flex;
